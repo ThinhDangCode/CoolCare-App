@@ -137,7 +137,8 @@ void main() {
   testWidgets('Cancel accepted job requires a reason and sends it to the API', (
     tester,
   ) async {
-    final repository = _FakeTechnicianPortalRepository();
+    final repository = _FakeTechnicianPortalRepository()
+      ..travelState = 'NOT_STARTED';
     await tester.pumpWidget(
       MaterialApp(
         home: ViewJobRequestDetailPage(
@@ -252,7 +253,9 @@ void main() {
   testWidgets('Job Request Detail UTCID10 reports penalty and returns true', (
     tester,
   ) async {
-    final repository = _FakeTechnicianPortalRepository()..penaltyPoints = 3;
+    final repository = _FakeTechnicianPortalRepository()
+      ..penaltyPoints = 3
+      ..travelState = 'NOT_STARTED';
     bool? routeResult;
     await tester.pumpWidget(
       MaterialApp(
@@ -292,7 +295,8 @@ void main() {
     tester,
   ) async {
     final repository = _FakeTechnicianPortalRepository()
-      ..cancelError = const ApiException(message: 'Denied');
+      ..cancelError = const ApiException(message: 'Denied')
+      ..travelState = 'NOT_STARTED';
     await _pumpRequest(
       tester,
       repository,
@@ -399,6 +403,7 @@ class _FakeTechnicianPortalRepository extends TechnicianPortalRepository {
   Object? cancelError;
   int respondCalls = 0;
   int penaltyPoints = 10;
+  String travelState = 'ARRIVED';
 
   @override
   Future<AcceptDeclineJobRequestResult> respondToJobRequest(
@@ -440,7 +445,7 @@ class _FakeTechnicianPortalRepository extends TechnicianPortalRepository {
 
   @override
   Future<Map<String, dynamic>> travelStatus(String bookingId) async => {
-    'status': 'ARRIVED',
+    'status': travelState,
     'early_start_allowed': true,
     'scheduled_at': DateTime.now()
         .add(const Duration(days: 1))

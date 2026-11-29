@@ -22,10 +22,11 @@ class QuotationRepository {
 
   Future<Map<String, dynamic>> create(String bookingId, {required String type,
     required List<Map<String, dynamic>> items, String? issueDescription, String? note,
-    num partsAmount = 0}) async {
+    num partsAmount = 0, List<Map<String, dynamic>>? partsItems}) async {
     final result = await _api.post('/quotations/bookings/$bookingId', bearerToken: await _token(), body: {
       'type': type, 'items': items, 'issueDescription': issueDescription,
       'note': note, 'partsAmount': partsAmount,
+      if (partsItems != null) 'partsItems': partsItems,
     });
     return Map<String, dynamic>.from(result['data'] as Map);
   }
