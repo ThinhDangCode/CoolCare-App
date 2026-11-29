@@ -308,6 +308,18 @@ class WalletTransactionTile extends StatelessWidget {
   }
 }
 
+String walletTopupStatus(BuildContext context, Map<String, dynamic> topup) {
+  final status = '${topup['status']}';
+  final created = DateTime.tryParse('${topup['created_at'] ?? topup['createdAt'] ?? ''}');
+  final expires = DateTime.tryParse('${topup['expiresAt'] ?? ''}') ??
+      created?.add(const Duration(minutes: 15));
+  if (['PENDING', 'PROCESSING', '0', '1'].contains(status) &&
+      expires != null && !DateTime.now().isBefore(expires)) {
+    return walletText(context, 'Quá hạn · Chờ đối soát', 'Expired · Awaiting reconciliation');
+  }
+  return walletStatus(context, status);
+}
+
 // ============================================================
 // SCREEN 1 - SETTLEMENT WALLET
 // ============================================================
@@ -812,7 +824,7 @@ class _TechnicianWalletPageState
                 ['PENDING', 'PROCESSING', '0', '1'].contains('${topup['status']}'))) ...[
               const Divider(),
               WalletSectionTitle(
-                title: walletText(context, 'Giao dịch nạp đang xử lý', 'Pending top-ups'),
+                title: walletText(context, 'Giao dịch nạp chưa hoàn tất', 'Unfinished top-ups'),
               ),
               ..._topups
                   .where((topup) => ['PENDING', 'PROCESSING', '0', '1']
@@ -821,7 +833,7 @@ class _TechnicianWalletPageState
                 leading: const Icon(Icons.schedule_outlined),
                 title: Text(settlementMoney(context, topup['amount'])),
                 subtitle: Text(
-                  '${topup['method']} · ${walletStatus(context, topup['status'])}',
+                  '${topup['method']} · ${walletTopupStatus(context, topup)}',
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () async {
@@ -834,6 +846,7 @@ class _TechnicianWalletPageState
                         'amount': topup['amount'],
                         'method': topup['method'],
                         'status': topup['status'],
+                        'createdAt': topup['created_at'],
                       },
                     ),
                   ));
@@ -1013,7 +1026,7 @@ class _TechnicianWalletHistoryPageState
                   settlementDate(topup['created_at']),
                 ),
                 trailing: Text(
-                  walletStatus(context, topup['status']),
+                  walletTopupStatus(context, topup),
                   style: const TextStyle(fontSize: 12),
                 ),
                 onTap: () {
@@ -1028,6 +1041,7 @@ class _TechnicianWalletHistoryPageState
                               'amount': topup['amount'],
                               'method': topup['method'],
                               'status': topup['status'],
+                              'createdAt': topup['created_at'],
                             },
                           ),
                     ),
@@ -1305,63 +1319,111 @@ class _TechnicianTopupPageState
   }
 
   void _changeAmount(int amount) {
+    if (_busy) return;
     _amountController.text = '$amount';
     _key = null;
   }
 
+  Future<bool> _confirmIndependentTopup(ApiException error, int amount) async {
+    final previous = settlementMoney(context, error.fieldErrors['amount']);
+    return await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(walletText(context, 'Giao dịch cũ chưa xác minh', 'Previous top-up unverified')),
+        content: Text(walletText(context,
+          'Lượt nạp cũ ($previous) chưa rõ kết quả và mã thanh toán cũ có thể vẫn còn hiệu lực. '
+          'Chỉ tiếp tục nếu bạn muốn nạp thêm ${settlementMoney(context, amount)} như một giao dịch độc lập. '
+          'Không thanh toán lại mã cũ. Nếu đã trả tiền trước đó, hãy kiểm tra ví hoặc liên hệ hỗ trợ. '
+          'Nếu cả hai lượt thanh toán thành công, cả hai khoản sẽ được cộng vào ví.',
+          'The previous top-up ($previous) is not verified and its payment code may still be valid. '
+          'Continue only if you want another independent top-up of ${settlementMoney(context, amount)}. '
+          'Do not pay using the old code. If you already paid, check your wallet or contact support. '
+          'If both payments succeed, both amounts will be credited.')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(walletText(context, 'Chưa nạp lại', 'Not now'))),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(walletText(context, 'Xác nhận nạp mới', 'Confirm new top-up'))),
+        ],
+      ),
+    ) ?? false;
+  }
+
+  String _topupError(ApiException error) {
+    switch (error.code) {
+      case 'TOPUP_PREVIOUS_SETTLED':
+        return walletText(context, 'Giao dịch cũ đã thành công. Quay lại ví để kiểm tra số dư.',
+            'The previous top-up succeeded. Return to your wallet to check your balance.');
+      case 'TOPUP_PREVIOUS_CLOSED':
+        return walletText(context, 'Giao dịch cũ đã đóng, có thể nạp lại ngay.',
+            'The previous top-up is closed. You can retry now.');
+      case 'TOPUP_ALREADY_ACTIVE':
+        return walletText(context, 'Giao dịch cũ chưa xác minh được. Kiểm tra hoặc xác nhận nạp độc lập mới.',
+            'The previous top-up is unverified. Check it or confirm a separate top-up.');
+      case 'TOPUP_EXPIRED_UNVERIFIED':
+        return walletText(context, 'Giao dịch cũ chưa xác minh được. Hãy kiểm tra lại trước khi nạp mới.',
+            'The previous top-up is unverified. Check it before starting a new payment.');
+      case 'TOPUP_ACK_INVALID':
+        return walletText(context, 'Giao dịch đã thay đổi. Vui lòng kiểm tra lại.', 'The previous top-up changed. Please check again.');
+      case 'TOPUP_CLOSED':
+        return walletText(context, 'Giao dịch đã đóng. Nhấn tiếp tục để tạo lượt nạp mới.', 'The top-up is closed. Press continue to create a new one.');
+      default:
+        return error.toString();
+    }
+  }
+
   Future<void> _submit() async {
     if (_busy) return;
-
-    final amount = int.tryParse(
-      _amountController.text.replaceAll(
-        RegExp(r'[^0-9]'),
-        '',
-      ),
-    );
-
-    if (amount == null ||
-        amount < 10000 ||
-        amount > 50000000) {
-      setState(() {
-        _error = context.tr('settlementInvalidAmount');
-      });
+    final amount = int.tryParse(_amountController.text.replaceAll(RegExp(r'[^0-9]'), ''));
+    if (amount == null || amount < 10000 || amount > 50000000) {
+      setState(() => _error = context.tr('settlementInvalidAmount'));
       return;
     }
-
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-
-    _key ??= _newKey();
-
+    final method = _method;
+    final key = _key ??= _newKey();
+    setState(() { _busy = true; _error = null; });
     try {
-      final result = await widget.repository.createTopup(
-        amount: amount,
-        method: _method,
-        idempotencyKey: _key!,
-      );
-
+      Future<Map<String, dynamic>> request({String? acknowledgedTopupId}) =>
+          widget.repository.createTopup(amount: amount, method: method,
+              idempotencyKey: key, acknowledgedTopupId: acknowledgedTopupId);
+      Map<String, dynamic> result;
+      try {
+        result = await request();
+      } on ApiException catch (error) {
+        if (!mounted) return;
+        if (error.code == 'TOPUP_PREVIOUS_CLOSED') {
+          // The first request only reconciled the previous order. Retry once.
+          result = await request();
+        } else if (['TOPUP_ALREADY_ACTIVE', 'TOPUP_EXPIRED_UNVERIFIED'].contains(error.code) && error.fieldErrors['topupId'] != null) {
+          final confirmed = await _confirmIndependentTopup(error, amount);
+          if (!mounted || !confirmed) return;
+          result = await request(acknowledgedTopupId: error.fieldErrors['topupId']);
+        } else {
+          rethrow;
+        }
+      }
       if (!mounted) return;
-
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => TechnicianTopupCheckoutPage(
-            repository: widget.repository,
-            topup: result,
-          ),
-        ),
-      );
-
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => TechnicianTopupCheckoutPage(repository: widget.repository, topup: result),
+      ));
       if (mounted) Navigator.of(context).pop();
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      if (error.code == 'TOPUP_PREVIOUS_SETTLED') {
+        // Refresh the actual balance rather than retrying the old amount.
+        final message = _topupError(error);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+        Navigator.of(context).pop();
+        return;
+      }
+      setState(() {
+        if (error.code == 'TOPUP_CLOSED') _key = null;
+        _error = _topupError(error);
+      });
     } catch (error) {
-      if (mounted) {
-        setState(() => _error = error.toString());
-      }
+      if (mounted) setState(() => _error = error.toString());
     } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-      }
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -1445,6 +1507,7 @@ class _TechnicianTopupPageState
 
             TextField(
               controller: _amountController,
+              enabled: !_busy,
               keyboardType: TextInputType.number,
               onChanged: (_) {
                 setState(() {
@@ -1517,8 +1580,9 @@ class _TechnicianTopupPageState
             RadioGroup<String>(
               groupValue: _method,
               onChanged: (value) {
+                if (_busy || value == null) return;
                 setState(() {
-                  _method = value!;
+                  _method = value;
                   _key = null;
                 });
               },
@@ -1719,6 +1783,11 @@ class _TechnicianTopupCheckoutPageState
     _topup = Map<String, dynamic>.from(widget.topup);
 
     WidgetsBinding.instance.addObserver(this);
+    if (!_finished) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _check(reconcile: _topup['checkout'] == null);
+      });
+    }
 
     _timer = Timer.periodic(
       const Duration(seconds: 8),
@@ -1737,7 +1806,7 @@ class _TechnicianTopupCheckoutPageState
     if (state == AppLifecycleState.resumed &&
         !_loading &&
         !_finished) {
-      _check();
+      _check(reconcile: true);
     }
   }
 
@@ -1762,7 +1831,7 @@ class _TechnicianTopupCheckoutPageState
       final id = '${_topup['topupId']}';
 
       final result =
-      reconcile && _topup['method'] == 'ZALOPAY'
+      reconcile
           ? await widget.repository.reconcile(id)
           : await widget.repository.topupDetail(id);
 
@@ -1799,8 +1868,9 @@ class _TechnicianTopupCheckoutPageState
 
     final qr = data['qrData']?.toString();
     final url = data['url']?.toString();
-    final expiresAt = DateTime.tryParse('${_topup['expiresAt'] ?? ''}');
-    final qrExpired = expiresAt != null && DateTime.now().isAfter(expiresAt);
+    final expiresAt = DateTime.tryParse('${_topup['expiresAt'] ?? ''}') ??
+        DateTime.tryParse('${_topup['createdAt'] ?? ''}')?.add(const Duration(minutes: 15));
+    final qrExpired = expiresAt != null && !DateTime.now().isBefore(expiresAt);
 
 
     return Scaffold(
@@ -1831,7 +1901,7 @@ class _TechnicianTopupCheckoutPageState
 
             Text(
               '${_topup['method']} · '
-                  '${walletStatus(context, _topup['status'])}',
+                  '${walletTopupStatus(context, _topup)}',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: context.appMuted,
@@ -1914,8 +1984,8 @@ class _TechnicianTopupCheckoutPageState
                     Text(
                       qrExpired
                           ? walletText(context,
-                              'Mã QR đã hết hạn sau 15 phút. CoolCare đang kiểm tra kết quả trước khi cho phép tạo lượt nạp mới.',
-                              'The QR expired after 15 minutes. CoolCare is verifying the payment before allowing a new top-up.')
+                              'Đã quá 15 phút. Giao dịch cũ vẫn được đối soát. Nếu cần nạp mới, quay lại ví và xác nhận tạo lượt nạp độc lập. Không quét lại mã cũ.',
+                              'The 15-minute deadline passed. This order is still being reconciled. To add funds, return to your wallet and confirm a separate top-up. Do not reuse the old QR.')
                           : qr == null || qr.isEmpty
                           ? context.tr(
                         'settlementQrUnavailable',

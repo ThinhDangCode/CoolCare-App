@@ -5,17 +5,41 @@ import '../repositories/quotation_repository.dart';
 String _text(BuildContext context, String vi, String en) =>
     Localizations.localeOf(context).languageCode == 'vi' ? vi : en;
 
+num _number(Object? value) => value is num ? value : num.tryParse('$value') ?? 0;
+
 String _money(BuildContext context, Object? value) {
-  final amount = (value is num ? value : num.tryParse('$value') ?? 0).round();
-  final separator = Localizations.localeOf(context).languageCode == 'vi' ? '.' : ',';
-  final digits = amount.toString().replaceAllMapped(
+  final amount = _number(value);
+  final vi = Localizations.localeOf(context).languageCode == 'vi';
+  final split = amount.toStringAsFixed(2).split('.');
+  final digits = split.first.replaceAllMapped(
     RegExp(r'\B(?=(\d{3})+(?!\d))'),
-    (_) => separator,
+    (_) => vi ? '.' : ',',
   );
-  return Localizations.localeOf(context).languageCode == 'vi'
-      ? '$digits đ'
-      : '$digits VND';
+  final fraction = split.last.replaceFirst(RegExp(r'0+$'), '');
+  final formatted = fraction.isEmpty ? digits : '$digits${vi ? ',' : '.'}$fraction';
+  return vi ? '$formatted đ' : '$formatted VND';
 }
+
+// Match the existing database precision: numeric(12,2) money, numeric(12,3) quantity.
+const _maxUnits = 999999999999;
+int? _scaled(String text, int scale) {
+  final value = text.trim();
+  if (value.length > 32 || !RegExp(r'^\d+(?:\.\d+)?$').hasMatch(value)) return null;
+  final pieces = value.split('.');
+  final fraction = pieces.length == 2 ? pieces.last : '';
+  if (fraction.length > scale) return null;
+  final units = int.tryParse(pieces.first + fraction.padRight(scale, '0'));
+  return units != null && units <= _maxUnits ? units : null;
+}
+
+int? _lineCents(int quantityMills, int priceCents) {
+  final result = (BigInt.from(quantityMills) * BigInt.from(priceCents) + BigInt.from(500)) ~/ BigInt.from(1000);
+  return result <= BigInt.from(_maxUnits) ? result.toInt() : null;
+}
+
+int _itemCents(Map<String, dynamic> item) => _lineCents(
+  _scaled('${item['quantity']}', 3)!, _scaled('${item['unitPrice']}', 2)!,
+)!;
 
 String _status(BuildContext context, String status) => switch (status) {
   'DRAFT' => _text(context, 'Bản nháp', 'Draft'),
@@ -128,7 +152,7 @@ class _QuotationPageState extends State<QuotationPage> {
                           bookingId: widget.bookingId,
                           type: type,
                           repository: repository,
-                          baseAmount: acceptedAmount > 0
+                          baseAmount: hasApprovedInitial
                               ? acceptedAmount
                               : (widget.currentAmount ?? 0),
                         ),
@@ -173,6 +197,8 @@ class _QuotationPageState extends State<QuotationPage> {
             final q = data[index];
             final status = q['status']?.toString() ?? '';
             final items = q['items'] is List ? q['items'] as List : const [];
+            final parts = _number(q['parts_amount']);
+            final serviceLabor = _number(q['subtotal'] ?? q['total_amount']) - parts;
             return Card(
               child: Padding(
                 padding: const EdgeInsets.all(14),
@@ -209,6 +235,24 @@ class _QuotationPageState extends State<QuotationPage> {
                           );
                         },
                       ),
+                    const Divider(),
+                    Row(
+                      children: [
+                        Expanded(child: Text(_text(context, 'Dịch vụ và tiền công', 'Services and labor'))),
+                        Text(_money(context, serviceLabor)),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Row(
+                      children: [
+                        Expanded(child: Text(_text(context, 'Vật tư, linh kiện', 'Materials and spare parts'))),
+                        Text(_money(context, parts)),
+                      ],
+                    ),
+                    if ((q['note']?.toString().trim() ?? '').isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Text('${_text(context, 'Chi tiết / ghi chú', 'Details / note')}:\n${q['note']}'),
+                    ],
                     const Divider(),
                     Text(
                       '${_text(context, 'Tổng cộng', 'Total')}: ${_money(context, q['total_amount'])}',
@@ -276,18 +320,20 @@ class _QuotationEditor extends StatefulWidget {
 }
 
 class _QuotationEditorState extends State<_QuotationEditor> {
-  final form = GlobalKey<FormState>();
   final reason = TextEditingController();
   final note = TextEditingController();
   final description = TextEditingController();
   final quantity = TextEditingController(text: '1');
   final unitPrice = TextEditingController();
+  final partDescription = TextEditingController();
+  final partQuantity = TextEditingController(text: '1');
+  final partUnitPrice = TextEditingController();
+  final partsItems = <Map<String, dynamic>>[];
   final items = <Map<String, dynamic>>[];
   bool sending = false;
-  num get total => items.fold<num>(
-    0,
-    (sum, item) => sum + (item['quantity'] as num) * (item['unitPrice'] as num),
-  );
+  int get laborCents => items.fold<int>(0, (sum, item) => sum + _itemCents(item));
+  int get partsCents => partsItems.fold<int>(0, (sum, item) => sum + _itemCents(item));
+  num get total => (laborCents + partsCents) / 100;
 
   @override
   void dispose() {
@@ -296,20 +342,23 @@ class _QuotationEditorState extends State<_QuotationEditor> {
     description.dispose();
     quantity.dispose();
     unitPrice.dispose();
+    partDescription.dispose();
+    partQuantity.dispose();
+    partUnitPrice.dispose();
     super.dispose();
   }
 
   void _add() {
-    final q = num.tryParse(quantity.text);
-    final p = num.tryParse(unitPrice.text);
+    final q = _scaled(quantity.text, 3);
+    final p = _scaled(unitPrice.text, 2);
+    final line = q == null || p == null ? null : _lineCents(q, p);
     if (description.text.trim().isEmpty ||
-        q == null ||
-        q <= 0 ||
-        p == null ||
-        p < 0) {
+        description.text.trim().length > 500 ||
+        q == null || q <= 0 || p == null || line == null ||
+        items.length >= 40 || laborCents + line + partsCents > _maxUnits) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(_text(context, 'Nhập mô tả, số lượng và đơn giá hợp lệ.', 'Enter a description, quantity and valid unit price.')),
+          content: Text(_text(context, 'Kiểm tra mô tả, số lượng, đơn giá và giới hạn tối đa 40 hạng mục.', 'Check the description, quantity, unit price and 40-item limit.')),
         ),
       );
       return;
@@ -318,9 +367,9 @@ class _QuotationEditorState extends State<_QuotationEditor> {
       () => items.add({
         'itemType': 'LABOR',
         'description': description.text.trim(),
-        'quantity': q,
+        'quantity': q / 1000,
         'unit': 'lần',
-        'unitPrice': p,
+        'unitPrice': p / 100,
         'discountAmount': 0,
       }),
     );
@@ -329,12 +378,57 @@ class _QuotationEditorState extends State<_QuotationEditor> {
     unitPrice.clear();
   }
 
+  void _addPart() {
+    final name = partDescription.text.trim();
+    final q = _scaled(partQuantity.text, 3);
+    final p = _scaled(partUnitPrice.text, 2);
+    final line = q == null || p == null ? null : _lineCents(q, p);
+    if (name.isEmpty || name.length > 120 ||
+        name.codeUnits.any((c) => c < 32 || c == 127) ||
+        q == null || q <= 0 || p == null || line == null || line <= 0 ||
+        partsItems.length >= 20 || laborCents + partsCents + line > _maxUnits) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_text(context,
+        'Kiểm tra tên linh kiện, số lượng, đơn giá và giới hạn 20 hạng mục vật tư.',
+        'Check the part name, quantity, unit price and 20-item limit.'))));
+      return;
+    }
+    setState(() => partsItems.add({
+      'description': name,
+      'quantity': q / 1000,
+      'unitPrice': p / 100,
+    }));
+    partDescription.clear();
+    partQuantity.text = '1';
+    partUnitPrice.clear();
+  }
+
   Future<void> _save() async {
-    if (items.isEmpty ||
+    final parts = partsCents;
+    final baseCents = widget.type == 'ADDITIONAL' ? (widget.baseAmount * 100).round() : 0;
+    if (baseCents + laborCents + parts > _maxUnits) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+        _text(context, 'Tiền vật tư hoặc tổng báo giá không hợp lệ.', 'Invalid materials amount or quotation total.'),
+      )));
+      return;
+    }
+    if (partDescription.text.trim().isNotEmpty || partUnitPrice.text.trim().isNotEmpty ||
+        partQuantity.text.trim() != '1') {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_text(context,
+        'Hãy thêm linh kiện đang nhập vào báo giá hoặc xóa nội dung chưa thêm.',
+        'Add the current part or clear the unfinished entry.'))));
+      return;
+    }
+    if (description.text.trim().isNotEmpty || unitPrice.text.trim().isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+        _text(context, 'Hãy thêm công việc đang nhập vào báo giá hoặc xóa nội dung chưa thêm.', 'Add the current work item or clear the unfinished entry.'),
+      )));
+      return;
+    }
+    if ((items.isEmpty && parts == 0) ||
         (widget.type == 'ADDITIONAL' && reason.text.trim().isEmpty)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(_text(context, 'Hãy thêm ít nhất một hạng mục và lý do nếu là báo giá bổ sung.', 'Add at least one item and provide a reason for additional work.')),
+          content: Text(_text(context, 'Hãy thêm tiền công hoặc vật tư và lý do nếu là báo giá bổ sung.', 'Add labor or materials and provide a reason for additional work.')),
         ),
       );
       return;
@@ -347,6 +441,8 @@ class _QuotationEditorState extends State<_QuotationEditor> {
         items: items,
         issueDescription: reason.text.trim(),
         note: note.text.trim(),
+        partsAmount: parts / 100,
+        partsItems: partsItems,
       );
       if (mounted) {
         Navigator.pop(context, true);
@@ -369,11 +465,13 @@ class _QuotationEditorState extends State<_QuotationEditor> {
   }
 
   String _moneyForLocale(num value) {
-    final amount = value.round().toString();
     final vi = Localizations.localeOf(context).languageCode == 'vi';
-    final digits = amount.replaceAllMapped(
+    final split = value.toStringAsFixed(2).split('.');
+    final digits = split.first.replaceAllMapped(
       RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => vi ? '.' : ',');
-    return vi ? '$digits đ' : '$digits VND';
+    final fraction = split.last.replaceFirst(RegExp(r'0+$'), '');
+    final formatted = fraction.isEmpty ? digits : '$digits${vi ? ',' : '.'}$fraction';
+    return vi ? '$formatted đ' : '$formatted VND';
   }
 
   Widget _section({
@@ -490,7 +588,7 @@ class _QuotationEditorState extends State<_QuotationEditor> {
                       const SizedBox(height: 5),
                       Text(
                         isAdditional
-                            ? _text(context, 'Chỉ thêm công việc ngoài dịch vụ ban đầu. Số tiền được duyệt sẽ cộng vào tổng đơn.', 'Only add work outside the original service. Accepted charges will be added to the booking total.')
+                            ? _text(context, 'Chỉ thêm công việc và vật tư phát sinh ngoài dịch vụ ban đầu. Chi phí được duyệt sẽ cộng vào tổng đơn.', 'Only add extra work and materials. Accepted charges will be added to the booking total.')
                             : _text(context, 'Liệt kê các hạng mục để khách xem và duyệt báo giá.', 'List the work and prices for the customer to review and approve.'),
                         style: const TextStyle(
                           color: Color(0xFFE4FAFB),
@@ -527,8 +625,8 @@ class _QuotationEditorState extends State<_QuotationEditor> {
           _section(
             context: context,
             icon: Icons.home_repair_service_outlined,
-            title: _text(context, 'Chi tiết công việc', 'Work details'),
-            subtitle: _text(context, 'Thêm từng hạng mục cùng số lượng và đơn giá.', 'Add each task with its quantity and unit price.'),
+            title: _text(context, 'Dịch vụ và tiền công', 'Services and labor'),
+            subtitle: _text(context, 'Thêm từng hạng mục cùng số lượng và đơn giá. Không nhập giá vật tư tại đây.', 'Add each task with its quantity and unit price. Exclude materials here.'),
             child: Column(
               children: [
                 TextField(
@@ -577,7 +675,7 @@ class _QuotationEditorState extends State<_QuotationEditor> {
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
-                    onPressed: _add,
+                    onPressed: sending ? null : _add,
                     icon: const Icon(Icons.add_circle_outline_rounded),
                     label: Text(_text(context, 'Thêm vào báo giá', 'Add to quotation')),
                     style: OutlinedButton.styleFrom(
@@ -619,7 +717,7 @@ class _QuotationEditorState extends State<_QuotationEditor> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          _text(context, 'Thêm ít nhất một hạng mục để tiếp tục', 'Add at least one item to continue'),
+                          _text(context, 'Có thể bỏ trống nếu chỉ phát sinh vật tư', 'Leave empty for materials-only charges'),
                           style: TextStyle(
                             color: context.appMuted,
                             fontSize: 13,
@@ -686,8 +784,7 @@ class _QuotationEditorState extends State<_QuotationEditor> {
                                 children: [
                                   Text(
                                     _money(
-                                      (items[i]['quantity'] as num) *
-                                          (items[i]['unitPrice'] as num),
+                                      _itemCents(items[i]) / 100,
                                     ),
                                     style: TextStyle(
                                       color: context.appText,
@@ -700,7 +797,7 @@ class _QuotationEditorState extends State<_QuotationEditor> {
                                     child: IconButton(
                                       padding: EdgeInsets.zero,
                                       tooltip: _text(context, 'Xóa hạng mục', 'Remove item'),
-                                      onPressed: () =>
+                                      onPressed: sending ? null : () =>
                                           setState(() => items.removeAt(i)),
                                       icon: const Icon(
                                         Icons.delete_outline_rounded,
@@ -724,11 +821,213 @@ class _QuotationEditorState extends State<_QuotationEditor> {
           const SizedBox(height: 16),
           _section(
             context: context,
+            icon: Icons.inventory_2_outlined,
+            title: _text(context, 'Vật tư, linh kiện', 'Materials and spare parts'),
+            subtitle: _text(context, 'Thêm tên, số lượng và đơn giá từng linh kiện. Không tính hoa hồng.', 'Add each part name, quantity and unit price. Excluded from commission.'),
+            child: Column(
+              children: [
+                TextField(
+                  controller: partDescription,
+                  enabled: !sending,
+                  maxLength: 120,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: InputDecoration(
+                    labelText: _text(context, 'Tên linh kiện', 'Part name'),
+                    hintText: _text(context, 'Ví dụ: Tụ điện', 'Example: Capacitor'),
+                    prefixIcon: const Icon(Icons.inventory_2_outlined),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      flex: 2,
+                      child: TextField(
+                        controller: partQuantity,
+                        enabled: !sending,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: _text(context, 'Số lượng', 'Quantity'),
+                          prefixIcon: const Icon(Icons.numbers_rounded),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 3,
+                      child: TextField(
+                        controller: partUnitPrice,
+                        enabled: !sending,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: _text(context, 'Đơn giá', 'Unit price'),
+                          suffixText: 'VND',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: sending ? null : _addPart,
+                    icon: const Icon(Icons.add_circle_outline_rounded),
+                    label: Text(_text(context, 'Thêm linh kiện', 'Add part')),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          _section(
+            context: context,
+            icon: Icons.format_list_bulleted_rounded,
+            title: _text(context, 'Danh sách linh kiện', 'Spare parts list'),
+            subtitle: partsItems.isEmpty
+                ? _text(context, 'Chưa thêm linh kiện nào.', 'No parts added yet.')
+                : _text(context, 'Đã thêm ${partsItems.length} linh kiện', '${partsItems.length} ${partsItems.length == 1 ? 'part' : 'parts'} added'),
+            child: partsItems.isEmpty
+                ? Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 22,
+                      horizontal: 16,
+                    ),
+                    decoration: BoxDecoration(
+                      color: context.appSoftSurface,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      children: [
+                        Icon(
+                          Icons.playlist_add_rounded,
+                          color: context.appMuted,
+                          size: 34,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          _text(context, 'Không cần thêm nếu không phát sinh linh kiện', 'Leave empty if no parts are needed'),
+                          style: TextStyle(
+                            color: context.appMuted,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : Column(
+                    children: [
+                      for (var i = 0; i < partsItems.length; i++) ...[
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: context.appSoftSurface,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 30,
+                                height: 30,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: context.appAccentSurface,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Text(
+                                  '${i + 1}',
+                                  style: TextStyle(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primary,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '${partsItems[i]['description']}',
+                                      style: TextStyle(
+                                        color: context.appText,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      '${partsItems[i]['quantity']} × ${_money(partsItems[i]['unitPrice'] as num)}',
+                                      style: TextStyle(
+                                        color: context.appMuted,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    _money(
+                                      _itemCents(partsItems[i]) / 100,
+                                    ),
+                                    style: TextStyle(
+                                      color: context.appText,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  SizedBox(
+                                    width: 34,
+                                    height: 34,
+                                    child: IconButton(
+                                      padding: EdgeInsets.zero,
+                                      tooltip: _text(context, 'Xóa linh kiện', 'Remove part'),
+                                      onPressed: sending ? null : () =>
+                                          setState(() => partsItems.removeAt(i)),
+                                      icon: const Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 20,
+                                      ),
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.error,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (i != partsItems.length - 1) const SizedBox(height: 10),
+                      ],
+                    ],
+                  ),
+          ),
+          const SizedBox(height: 16),
+          _section(
+            context: context,
             icon: Icons.sticky_note_2_outlined,
             title: _text(context, 'Ghi chú cho khách', 'Customer note'),
-            subtitle: _text(context, 'Thông tin tùy chọn sẽ hiển thị cùng báo giá.', 'Optional information shown with this quotation.'),
+            subtitle: _text(context, 'Thông tin bổ sung (không bắt buộc). Danh sách linh kiện được lưu tự động.', 'Optional details. The parts list is saved automatically.'),
             child: TextField(
               controller: note,
+              maxLength: 2000,
               minLines: 2,
               maxLines: 4,
               textCapitalization: TextCapitalization.sentences,
@@ -774,12 +1073,17 @@ class _QuotationEditorState extends State<_QuotationEditor> {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      '+ ${_money(total)} ${_text(context, 'phát sinh', 'additional')}',
+                      '${_text(context, 'Tiền công', 'Labor')}: ${_money(laborCents / 100)}',
                       style: TextStyle(
                         color: context.appMuted,
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
                       ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${_text(context, 'Vật tư', 'Materials')}: ${_money(partsCents / 100)}',
+                      style: TextStyle(color: context.appMuted, fontSize: 12, fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 5),
                     Text(
@@ -793,7 +1097,7 @@ class _QuotationEditorState extends State<_QuotationEditor> {
                     ),
                     const SizedBox(height: 1),
                     Text(
-                      _money(widget.baseAmount + total),
+                      _money(isAdditional ? widget.baseAmount + total : total),
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.primary,
                         fontSize: 21,

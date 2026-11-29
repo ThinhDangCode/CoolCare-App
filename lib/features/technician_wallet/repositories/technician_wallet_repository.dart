@@ -82,9 +82,10 @@ class TechnicianWalletRepository {
     return (data['items'] as List? ?? const []).whereType<Map<String, dynamic>>().toList();
   }
 
-  Future<Map<String, dynamic>> createTopup({required int amount, required String method, required String idempotencyKey}) async =>
+  Future<Map<String, dynamic>> createTopup({required int amount, required String method, required String idempotencyKey, String? acknowledgedTopupId}) async =>
       _data(_client.post('/technician-wallet/topups',bearerToken:await _token(),body:{
         'amount':amount,'method':method,'idempotencyKey':idempotencyKey,
+        if (acknowledgedTopupId != null) 'acknowledgedTopupId': acknowledgedTopupId,
       }));
 
   Future<Map<String, dynamic>> topupDetail(String topupId) async =>
