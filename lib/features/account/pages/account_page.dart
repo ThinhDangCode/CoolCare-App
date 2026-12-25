@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../app/localization/app_strings.dart';
 import '../../../app/theme/coolcare_theme.dart';
+import '../phone_support_email.dart';
 import '../../ac_history/pages/ac_units_page.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../../auth/models/auth_user.dart';
@@ -1184,10 +1185,10 @@ class _EditProfilePageState extends State<EditProfilePage> {
               ),
             if (_error?.contains('coolcare274@gmail.com') == true)
               TextButton.icon(
-                onPressed: () => launchUrl(Uri(
-                  scheme: 'mailto',
-                  path: 'coolcare274@gmail.com',
-                  queryParameters: {'subject': 'Hỗ trợ xác minh số điện thoại CoolCare'},
+                onPressed: () => launchUrl(buildPhoneSupportEmailUri(
+                  fullName: _name.text,
+                  accountEmail: widget.user.email,
+                  phone: _phone.text.replaceAll(RegExp(r'[\s.-]'), ''),
                 )),
                 icon: const Icon(Icons.mail_outline),
                 label: Text(context.tr('contactPhoneSupport')),
