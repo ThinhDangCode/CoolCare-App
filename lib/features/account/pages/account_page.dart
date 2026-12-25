@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../app/localization/app_strings.dart';
 import '../../../app/theme/coolcare_theme.dart';
@@ -1180,6 +1181,16 @@ class _EditProfilePageState extends State<EditProfilePage> {
                     fontSize: 12,
                   ),
                 ),
+              ),
+            if (_error?.contains('coolcare274@gmail.com') == true)
+              TextButton.icon(
+                onPressed: () => launchUrl(Uri(
+                  scheme: 'mailto',
+                  path: 'coolcare274@gmail.com',
+                  queryParameters: {'subject': 'Hỗ trợ xác minh số điện thoại CoolCare'},
+                )),
+                icon: const Icon(Icons.mail_outline),
+                label: Text(context.tr('contactPhoneSupport')),
               ),
             const SizedBox(height: 28),
             SizedBox(

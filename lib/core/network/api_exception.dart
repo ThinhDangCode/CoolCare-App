@@ -29,6 +29,7 @@ class ApiException implements Exception {
       'EMAIL_NOT_VERIFIED': 'Please verify your email before logging in.',
       'GOOGLE_SIGN_IN_REQUIRED': 'This account uses Google. Continue with Google to log in.',
       'EMAIL_ALREADY_REGISTERED': 'This email is already registered. Please log in.',
+      'PHONE_ALREADY_IN_USE': 'This phone number is linked to another account. Contact coolcare274@gmail.com for identity verification and support.',
       'SESSION_REPLACED': 'This account was signed in on another device.',
       'INVALID_TOKEN': 'Your session has expired. Please log in again.',
       'UNAUTHENTICATED': 'Please log in to continue.',
