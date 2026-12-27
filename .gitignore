@@ -65,3 +65,16 @@ ios/Runner/GeneratedPluginRegistrant.*
 !**/ios/**/default.mode2v3
 !**/ios/**/default.pbxuser
 !**/ios/**/default.perspectivev3
+
+# Local report exports and office documents
+/.report*_review/
+/.report*_check/
+/.slide_review/
+/.wbs_capture/
+/codex_word/
+*.doc
+*.docx
+*.xls
+*.xlsx
+*.ppt
+*.pptx

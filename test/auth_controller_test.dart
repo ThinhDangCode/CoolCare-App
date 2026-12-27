@@ -87,6 +87,21 @@ void main() {
     expect(controller.user?.email, 'customer@coolcare.test');
   });
 
+  test('duplicate profile phone leaves the avatar unchanged and shows support', () async {
+    final repository = _FakeAuthRepository()
+      ..profileError = const ApiException(
+        code: 'PHONE_ALREADY_IN_USE', statusCode: 409,
+        message: 'Số đã được sử dụng. Liên hệ coolcare274@gmail.com.',
+      );
+    final controller = AuthController(repository);
+    final saved = await controller.updateProfile(
+      fullName: 'Customer Demo', phone: '0901234567', avatarChanged: true,
+    );
+    expect(saved, isFalse);
+    expect(repository.avatarUpdated, isFalse);
+    expect(controller.errorMessage, contains('coolcare274@gmail.com'));
+  });
+
   test('Customer Login UTCID02 leaves failed login unauthenticated', () async {
     final repository = _FakeAuthRepository()
       ..loginError = const ApiException(message: 'Invalid credentials');
@@ -147,6 +162,8 @@ class _FakeAuthRepository implements AuthRepository {
   ApiException? refreshError;
   ApiException? loginError;
   ApiException? googleError;
+  ApiException? profileError;
+  bool avatarUpdated = false;
 
   static const _user = AuthUser(
     id: 'user-id',
@@ -233,6 +250,7 @@ class _FakeAuthRepository implements AuthRepository {
     String? dateOfBirth,
     String? gender,
   }) async {
+    if (profileError case final error?) throw error;
     return AuthUser(
       id: _user.id,
       email: _user.email,
@@ -245,7 +263,10 @@ class _FakeAuthRepository implements AuthRepository {
   }
 
   @override
-  Future<AuthUser> updateAvatar({required String? avatarUrl}) async => _user;
+  Future<AuthUser> updateAvatar({required String? avatarUrl}) async {
+    avatarUpdated = true;
+    return _user;
+  }
 
   @override
   Future<void> changePassword({

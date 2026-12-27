@@ -230,18 +230,18 @@ class AuthController extends ChangeNotifier {
     errorMessage = null;
     notifyListeners();
     try {
-      if (avatarChanged) {
-        final avatarUrl = avatarPath == null
-            ? null
-            : await _imageUploader.uploadProfilePhoto(avatarPath);
-        user = await _repository.updateAvatar(avatarUrl: avatarUrl);
-      }
       user = await _repository.updateProfile(
         fullName: fullName,
         phone: phone,
         dateOfBirth: dateOfBirth,
         gender: gender,
       );
+      if (avatarChanged) {
+        final avatarUrl = avatarPath == null
+            ? null
+            : await _imageUploader.uploadProfilePhoto(avatarPath);
+        user = await _repository.updateAvatar(avatarUrl: avatarUrl);
+      }
       isBusy = false;
       notifyListeners();
       return true;
